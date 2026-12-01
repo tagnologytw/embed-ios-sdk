@@ -49,7 +49,7 @@ final class EmbedWidgetDataManagerTests: XCTestCase {
         XCTAssertTrue(standardPositions.allSatisfy { $0.widgetStackSpacing == 0 })
     }
 
-    func testFixedPositionReturnsAllMatchingWidgetsInTimestampOrder() async {
+    func testFixedPositionReturnsAllMatchingWidgetsInApiOrder() async {
         let pageUrl = "https://example.com/SalePage/Index/500"
         let response = EmbedAPI.PageBundleResponse(
             message: "ok",
@@ -99,8 +99,35 @@ final class EmbedWidgetDataManagerTests: XCTestCase {
         XCTAssertNil(result.error)
         XCTAssertEqual(
             result.widgets.map(\.folderId),
-            ["newer-left", "older-left"]
+            ["older-left", "newer-left"]
         )
+    }
+
+    func testStandardPositionKeepsApiOrderRegardlessOfTimestamp() async {
+        let pageUrl = "https://example.com/v2/official/SalePageCategory/532417"
+        let response = EmbedAPI.PageBundleResponse(
+            message: "ok",
+            pageBundle: [
+                EmbedFolderInfo(folderId: "first", embedLocation: "ABOVE_FILTER", timestamp: 100, layout: "Grid"),
+                EmbedFolderInfo(folderId: "other", embedLocation: "BELOW_BUY_BUTTON", timestamp: 999, layout: "Grid"),
+                EmbedFolderInfo(folderId: "second", embedLocation: "ABOVE_FILTER", timestamp: 300, layout: "Carousel"),
+                EmbedFolderInfo(folderId: "third", embedLocation: "ABOVE_FILTER", timestamp: nil, layout: "Grid")
+            ]
+        )
+        let manager = EmbedWidgetDataManager._makeForTests { _, _, _, _ in
+            response
+        }
+
+        let initError = await manager.initialize(pageUrl: pageUrl, mid: "1", payloadSecret: "secret")
+        XCTAssertNil(initError)
+
+        let result = await manager.getWidgetsForPositionResult(
+            position: .ABOVE_FILTER,
+            expectedPageUrl: pageUrl
+        )
+
+        XCTAssertNil(result.error)
+        XCTAssertEqual(result.widgets.map(\.folderId), ["first", "second", "third"])
     }
 
     func testNewPageRemainsActiveWhenPreviousInitializationFinishesLast() async {

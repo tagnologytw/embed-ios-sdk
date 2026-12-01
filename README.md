@@ -53,6 +53,11 @@ EmbedIOSSDK.setLinkClickHandler { event in
 
 ## Release Notes
 
+### 1.0.20
+
+- 修正：同一個版位有多個內容牆時，iOS 改照 API（`/widget/pageBundle`）回傳的順序顯示，與 Android SDK、網頁版一致。先前 iOS 依內容牆的 `timestamp` 由新到舊排序，造成分類頁／商品頁的版位順序與 Android 不同（91APP 12 月測試回報）。浮窗版位也改照 API 順序。
+- 開啟 SDK log（`EmbedIOSSDK.setLoggingEnabled(true)`）時，會印出每個版位拿到的內容牆與順序，方便排查。
+
 ### 1.0.19
 
 - ⭐ **新增 `trackingUrl`**（說明見 [點擊追蹤網址 trackingUrl](#-點擊追蹤網址-trackingurl1019-新增)）
@@ -159,7 +164,7 @@ Or add it to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/tagnologytw/embed-ios-sdk.git", from: "1.0.19")
+    .package(url: "https://github.com/tagnologytw/embed-ios-sdk.git", from: "1.0.20")
 ]
 ```
 
