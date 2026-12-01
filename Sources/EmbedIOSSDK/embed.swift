@@ -1853,11 +1853,11 @@ public class EmbedWidgetDataManager: ObservableObject {
             return false
         }
 
-        return filteredWidgets.sorted { folderInfo1, folderInfo2 in
-            let timestamp1 = folderInfo1.timestamp ?? 0
-            let timestamp2 = folderInfo2.timestamp ?? 0
-            return timestamp1 > timestamp2
-        }
+        // Keep the order /widget/pageBundle returns, the same as the Android SDK and
+        // the web widget, so a position with several widgets lists them identically
+        // on every platform (91APP 12 月測試回報：iOS 依 timestamp 排序造成順序不一致).
+        EmbedLogger.log("[EmbedWidgetDataManager] position=\(positionString) widgets(API order)=\(filteredWidgets.map { "\($0.folderId)(layout=\($0.layout ?? "nil"),ts=\($0.timestamp.map(String.init) ?? "nil"))" })")
+        return filteredWidgets
     }
 
     public func clearCache(for pageUrl: String? = nil) {
