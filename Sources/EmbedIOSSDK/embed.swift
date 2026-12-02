@@ -43,6 +43,20 @@ struct EmbedLogEntry {
     let info: [String: Any]
 }
 
+/**
+ * @enum EmbedLogSource
+ * @description Marks analytics as coming from the iOS app so the dashboard can split web and app data.
+ *              Native logs put `channel`／`os` into `info`; the /display and /lightBox WebViews get
+ *              `query` in their URL and the web page adds the same two fields to the logs it sends.
+ *              `query` must come before `page=`: the page URL is appended unencoded, so anything
+ *              after it is read as part of the page.
+ */
+enum EmbedLogSource {
+    static let channel = "app"
+    static let os = "ios"
+    static let query = "channel=\(channel)&os=\(os)"
+}
+
 final class EmbedAnalyticsManager {
     static let shared = EmbedAnalyticsManager()
 
@@ -85,7 +99,9 @@ final class EmbedAnalyticsManager {
             "action": entry.action.rawValue,
             "info": entry.info.merging([
                 "page": page,
-                "isMobile": true
+                "isMobile": true,
+                "channel": EmbedLogSource.channel,
+                "os": EmbedLogSource.os
             ]) { current, _ in current }
         ]
 
@@ -3141,7 +3157,7 @@ enum EmbedHTMLBuilder {
      * @returns {URL} The lightbox URL with the page parameter.
      */
     static func lightBoxURL(pageUrl: String) -> URL {
-        return URL(string: "https://embed.tagnology.co/lightBox?page=\(pageUrl)")!
+        return URL(string: "https://embed.tagnology.co/lightBox?\(EmbedLogSource.query)&page=\(pageUrl)")!
     }
     
     static let origin = "https://embed.tagnology.co"
@@ -3158,7 +3174,7 @@ enum EmbedHTMLBuilder {
      */
     static func buildHTML(folderId: String, pageUrl: String, layout: String? = nil) -> String {
         // 構建 iframe src URL
-        var iframeSrc = "https://embed.tagnology.co/display?folderId=\(folderId)&page=\(pageUrl)"
+        var iframeSrc = "https://embed.tagnology.co/display?folderId=\(folderId)&\(EmbedLogSource.query)&page=\(pageUrl)"
         
         // 如果 layout 為 FloatingMedia，添加 fullScreen=true 參數
         let isFloatingMedia = layout?.lowercased() == "floatingmedia"
