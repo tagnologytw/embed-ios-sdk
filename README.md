@@ -53,6 +53,14 @@ EmbedIOSSDK.setLinkClickHandler { event in
 
 ## Release Notes
 
+### 1.0.21
+
+- 數據追蹤帶來源裝置：SDK 送出的所有數據都會標記來自 iOS App，Tagnology 後台的數據分析可切分網站／App。
+  - 原生紀錄（`PAGE_VIEW`、`EMBED_VIEW`、`DWELL_TIME`）的 `info` 加上 `channel: "app"`、`os: "ios"`。
+  - 版位與 Lightbox 的 WebView 網址（`/display`、`/lightBox`）加上 `channel=app&os=ios`，網頁送出的觀看、點擊、商品連結點擊等紀錄也會帶上同樣的來源。
+  - App 端不需改程式。舊版 SDK 的數據會被算在網站。
+- 測試：`EmbedLogSourceTests`。
+
 ### 1.0.20
 
 - 修正：同一個版位有多個內容牆時，iOS 改照 API（`/widget/pageBundle`）回傳的順序顯示，與 Android SDK、網頁版一致。先前 iOS 依內容牆的 `timestamp` 由新到舊排序，造成分類頁／商品頁的版位順序與 Android 不同（91APP 12 月測試回報）。浮窗版位也改照 API 順序。
@@ -164,7 +172,7 @@ Or add it to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/tagnologytw/embed-ios-sdk.git", from: "1.0.20")
+    .package(url: "https://github.com/tagnologytw/embed-ios-sdk.git", from: "1.0.21")
 ]
 ```
 
