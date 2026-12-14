@@ -67,6 +67,7 @@ final class EmbedAnalyticsManager {
     private var folderIds: [String] = []
     private var loggedEmbedFolderIds = Set<String>()
     private var hasLoggedPageView = false
+    private var pageViewFolderIds = Set<String>()
     private var startTimeMs: Int64?
     private var startWidgetTimeMs: Int64?
     private var dwellTimeSent = false
@@ -125,6 +126,14 @@ final class EmbedAnalyticsManager {
     func beginPageIfNeeded(pageUrl: String, folderInfos: [EmbedFolderInfo], baseURL: String, forceNewSession: Bool = false) {
         let isNewPage = currentPageUrl != pageUrl
         if isNewPage || forceNewSession {
+            // Starting another page (or re-entering this one) ends the previous page session.
+            // The App's notifyPageDidLeave() can run after the next page has already been
+            // initialized (UIKit calls the new page's viewDidLoad before the old page's
+            // viewWillDisappear), so the previous page's DWELL_TIME is sent here first.
+            // endPageIfNeeded sends it at most once and skips stays of 5 seconds or less.
+            if currentPageUrl != nil {
+                endPageIfNeeded(baseURL: currentBaseURL ?? baseURL)
+            }
             currentPageUrl = pageUrl
             currentHost = URL(string: pageUrl)?.host
             currentBaseURL = baseURL
@@ -132,6 +141,7 @@ final class EmbedAnalyticsManager {
             folderIds = []
             loggedEmbedFolderIds.removeAll()
             hasLoggedPageView = false
+            pageViewFolderIds.removeAll()
             startTimeMs = nowMs()
             startWidgetTimeMs = nil
             dwellTimeSent = false
@@ -150,6 +160,7 @@ final class EmbedAnalyticsManager {
 
         if !hasLoggedPageView, !folderIds.isEmpty {
             hasLoggedPageView = true
+            pageViewFolderIds.formUnion(folderIds)
             sendLog(
                 EmbedLogEntry(
                     action: .pageView,
@@ -160,6 +171,36 @@ final class EmbedAnalyticsManager {
         } else if folderIds.isEmpty {
             print("[EmbedAnalytics] skip PAGE_VIEW because /widget/pageBundle returned empty pageBundle")
         }
+    }
+
+    /**
+     * @function addFolderInfos
+     * @description Adds folders the App placed with EmbedWidgetView(folderId:) to the current page,
+     *              so they get EMBED_VIEW and DWELL_TIME like pageBundle widgets. Each folder gets one
+     *              PAGE_VIEW per page session (the web script also logs manually placed containers).
+     *              Ignored when the page is not the current analytics page.
+     */
+    func addFolderInfos(_ folderInfos: [EmbedFolderInfo], pageUrl: String, baseURL: String) {
+        guard currentPageUrl == pageUrl, !folderInfos.isEmpty else { return }
+        var newPageViewIds = [String]()
+        for info in folderInfos {
+            folderInfosById[info.folderId] = info
+            if !folderIds.contains(info.folderId) {
+                folderIds.append(info.folderId)
+            }
+            if pageViewFolderIds.insert(info.folderId).inserted {
+                newPageViewIds.append(info.folderId)
+            }
+        }
+        guard !newPageViewIds.isEmpty else { return }
+        hasLoggedPageView = true
+        sendLog(
+            EmbedLogEntry(
+                action: .pageView,
+                info: ["folderIds": newPageViewIds]
+            ),
+            baseURL: currentBaseURL ?? baseURL
+        )
     }
 
     @discardableResult
@@ -241,6 +282,7 @@ final class EmbedAnalyticsManager {
         folderIds = []
         loggedEmbedFolderIds.removeAll()
         hasLoggedPageView = false
+        pageViewFolderIds.removeAll()
         startTimeMs = nil
         startWidgetTimeMs = nil
         dwellTimeSent = false
@@ -330,6 +372,26 @@ public enum EmbedPosition: String, Codable {
         case "centerright": self = .FIXED_CENTER_RIGHT
         default: return nil
         }
+    }
+}
+
+// MARK: - Page Type
+/**
+ * @enum EmbedPageType
+ * @description The kind of page passed to EmbedIOSSDK.initialize(pageUrl:mid:secret:).
+ *              - product / category: widgets come from pageBundle and are shown with EmbedWidgetView(position:).
+ *              - home / custom: the App places each widget itself with EmbedWidgetView(folderId:pageUrl:);
+ *                FloatingMedia (FIXED_*) is not supported on these pages.
+ */
+public enum EmbedPageType: String {
+    case product
+    case category
+    case home
+    case custom
+
+    /// true for pages whose widgets are placed by the App with EmbedWidgetView(folderId:pageUrl:).
+    public var placesWidgetsByFolderId: Bool {
+        self == .home || self == .custom
     }
 }
 
@@ -506,9 +568,12 @@ public enum EmbedAPI {
         case invalidPageID
         case invalidPayloadSecret
         case encryptionFailed
+        case invalidFolderId
 
         public var errorDescription: String? {
             switch self {
+            case .invalidFolderId:
+                return "folderId must be 1-40 characters of letters, digits, '-' or '_'."
             case .invalidPageURL:
                 return "Invalid page URL."
             case .invalidPageID:
@@ -533,12 +598,33 @@ public enum EmbedAPI {
      * @description Extracts page ID from page URL using 91APP rules:
      *              - /SalePage/Index/{id}        -> "{id}"
      *              - /SalePageCategory/{id}      -> "category_{id}"
+     *              - / or /v2/official           -> "home"（首頁）
+     *              - /page/{id}                  -> "page_{id}"（自訂頁）
+     *              - any other path              -> "page_{path joined by _}"（自訂頁）
+     *              Home and custom pages have no widgets in pageBundle: the App places them with
+     *              EmbedWidgetView(folderId:pageUrl:). A SalePage / SalePageCategory URL without an id is invalid.
      *
      * @param {String} pageUrl - The page URL to extract product ID from.
      *
      * @returns {String?} The extracted page ID, or nil if not found.
      */
     public static func extractPageIdFromPageUrl(_ pageUrl: String) -> String? {
+        resolvePage(pageUrl)?.id
+    }
+
+    /**
+     * @function pageType
+     * @description The kind of 91APP page a URL is, by the rules of extractPageIdFromPageUrl.
+     *
+     * @param {String} pageUrl - The page URL.
+     *
+     * @returns {EmbedPageType?} nil when the URL is not a page the SDK can initialize.
+     */
+    public static func pageType(of pageUrl: String) -> EmbedPageType? {
+        resolvePage(pageUrl)?.type
+    }
+
+    private static func resolvePage(_ pageUrl: String) -> (id: String, type: EmbedPageType)? {
         guard let url = URL(string: pageUrl) else {
             return nil
         }
@@ -548,17 +634,43 @@ public enum EmbedAPI {
 
         if let indexPosition = lowercasedComponents.firstIndex(of: "index"),
            indexPosition + 1 < pathComponents.count {
-            return pathComponents[indexPosition + 1]
+            return (pathComponents[indexPosition + 1], .product)
         }
 
         if let categoryPosition = lowercasedComponents.firstIndex(of: "salepagecategory"),
            categoryPosition + 1 < pathComponents.count {
             // Category pages must carry the "category_" prefix to match the web
             // side's getPageInfo lookup key; a bare id returns an empty pageBundle.
-            return "category_" + pathComponents[categoryPosition + 1]
+            return ("category_" + pathComponents[categoryPosition + 1], .category)
         }
 
-        return nil
+        // Home and custom pages need a real shop URL; a product or category URL
+        // missing its id stays invalid instead of turning into a custom page.
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host?.isEmpty == false,
+              !lowercasedComponents.contains("salepage"),
+              !lowercasedComponents.contains("salepagecategory") else {
+            return nil
+        }
+
+        var rest = pathComponents
+        if rest.first?.lowercased() == "v2" { rest.removeFirst() }
+        if rest.first?.lowercased() == "official" { rest.removeFirst() }
+        if rest.isEmpty {
+            return ("home", .home)
+        }
+        if let pagePosition = rest.firstIndex(where: { $0.lowercased() == "page" }),
+           pagePosition + 1 < rest.count {
+            return ("page_" + sanitizedPageKey(rest[(pagePosition + 1)...]), .custom)
+        }
+        return ("page_" + sanitizedPageKey(rest[...]), .custom)
+    }
+
+    private static func sanitizedPageKey(_ parts: ArraySlice<String>) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let joined = parts.joined(separator: "_")
+        let key = String(joined.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+        return String(key.prefix(100))
     }
 
     // backward compatible alias
@@ -752,6 +864,82 @@ public enum EmbedAPI {
         let decoded = try JSONDecoder().decode(FloatingPositionsResponse.self, from: data)
         return parseFloatingPositions(decoded.positions)
     }
+
+    /**
+     * @struct FolderLookup
+     * @description What /widget/embedMedia says about a folder the App placed with EmbedWidgetView(folderId:).
+     */
+    struct FolderLookup: Equatable {
+        enum Outcome: Equatable {
+            /// The folder exists and has media to show.
+            case available
+            /// The folder exists but has no media (or none is visible now).
+            case noMedia
+            /// The folder does not exist, or its merchant's subscription expired (HTTP 404).
+            case notFound
+        }
+
+        let outcome: Outcome
+        let folderName: String?
+        let layout: String?
+        let setting: [String: EmbedJSONValue]?
+    }
+
+    struct EmbedMediaResponse: Decodable {
+        let folderName: String?
+        let setting: [String: EmbedJSONValue]?
+        let mediaList: [EmbedJSONValue]?
+    }
+
+    /// folderIds the web script accepts for embed containers.
+    static func isValidFolderId(_ folderId: String) -> Bool {
+        folderId.range(of: "^[A-Za-z0-9_-]{1,40}$", options: .regularExpression) != nil
+    }
+
+    static func makeFolderLookupRequest(folderId: String, baseURL: String = defaultBaseURL) throws -> URLRequest {
+        guard isValidFolderId(folderId) else {
+            throw EmbedAPIError.invalidFolderId
+        }
+        let trimmed = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        // The same cacheable GET the /display page uses; limit=1 is enough to know there is media.
+        guard let url = URL(string: "\(trimmed)/widget/embedMedia?folderId=\(folderId)&limit=1") else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        return request
+    }
+
+    static func parseFolderLookup(statusCode: Int, data: Data) throws -> FolderLookup {
+        if statusCode == 404 {
+            return FolderLookup(outcome: .notFound, folderName: nil, layout: nil, setting: nil)
+        }
+        guard 200..<300 ~= statusCode else {
+            throw URLError(.badServerResponse)
+        }
+        let decoded = try JSONDecoder().decode(EmbedMediaResponse.self, from: data)
+        let hasMedia = !(decoded.mediaList ?? []).isEmpty
+        return FolderLookup(
+            outcome: hasMedia ? .available : .noMedia,
+            folderName: decoded.folderName,
+            layout: decoded.setting?["layout"]?.stringValue,
+            setting: decoded.setting
+        )
+    }
+
+    /**
+     * @function fetchFolderLookup
+     * @description Calls GET /widget/embedMedia to check a folder placed with EmbedWidgetView(folderId:).
+     */
+    static func fetchFolderLookup(folderId: String, baseURL: String = defaultBaseURL) async throws -> FolderLookup {
+        let request = try makeFolderLookupRequest(folderId: folderId, baseURL: baseURL)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return try parseFolderLookup(statusCode: http.statusCode, data: data)
+    }
 }
 
 public enum EmbedJSONValue: Codable, Hashable {
@@ -921,19 +1109,24 @@ public struct EmbedWidgetLoadError: Error {
     /// Server error code when there is one, e.g. EmbedAPI.appSdkDisabledErrorCode
     /// ("APP_SDK_DISABLED") with statusCode 403 (.appSdkDisabled).
     public let errorCode: String?
+    /// The folder of an EmbedWidgetView(folderId:pageUrl:) that failed; nil for position-based views.
+    /// For a folderId view `position` is not meaningful.
+    public let folderId: String?
 
     public init(
         statusCode: StatusCode,
         message: String,
         pageUrl: String,
         position: EmbedPosition,
-        errorCode: String? = nil
+        errorCode: String? = nil,
+        folderId: String? = nil
     ) {
         self.statusCode = statusCode.rawValue
         self.message = message
         self.pageUrl = pageUrl
         self.position = position
         self.errorCode = errorCode
+        self.folderId = folderId
     }
 
     func withPosition(_ newPosition: EmbedPosition) -> EmbedWidgetLoadError {
@@ -942,7 +1135,19 @@ public struct EmbedWidgetLoadError: Error {
             message: message,
             pageUrl: pageUrl,
             position: newPosition,
-            errorCode: errorCode
+            errorCode: errorCode,
+            folderId: folderId
+        )
+    }
+
+    func withFolderId(_ newFolderId: String) -> EmbedWidgetLoadError {
+        EmbedWidgetLoadError(
+            statusCode: StatusCode(rawValue: statusCode) ?? .otherError,
+            message: message,
+            pageUrl: pageUrl,
+            position: position,
+            errorCode: errorCode,
+            folderId: newFolderId
         )
     }
 }
@@ -1368,7 +1573,21 @@ public class EmbedWidgetDataManager: ObservableObject {
         _ baseURL: String
     ) async throws -> [EmbedPosition]
 
+    typealias FolderLookupFetcher = (
+        _ folderId: String,
+        _ baseURL: String
+    ) async throws -> EmbedAPI.FolderLookup
+
+    /// Time limit for one folder lookup of EmbedWidgetView(folderId:).
+    static let folderLookupTimeout: TimeInterval = 10
+
     private var cache: [String: CacheEntry] = [:]
+    /// Folder lookups for EmbedWidgetView(folderId:), shared by views of the same folder.
+    /// Cleared whenever initialize requests a page again, so forceRefresh also refreshes folders.
+    private var folderLookupTasks: [String: Task<Result<EmbedAPI.FolderLookup, Error>, Never>] = [:]
+    /// Folders shown with EmbedWidgetView(folderId:) per page URL. A later initialize of the same
+    /// page (e.g. forceRefresh on return) adds them back to analytics before the views reload.
+    private var placedFolders: [String: [EmbedFolderInfo]] = [:]
     private var currentContext: InitContext?
     private var initTask: Task<EmbedWidgetLoadError?, Never>?
     private var activeInitID: UUID?
@@ -1376,6 +1595,7 @@ public class EmbedWidgetDataManager: ObservableObject {
     private var initError: EmbedWidgetLoadError?
     private let pageBundleFetcher: PageBundleFetcher
     private let floatingPositionsFetcher: FloatingPositionsFetcher
+    private let folderLookupFetcher: FolderLookupFetcher
 
     private enum InitState {
         case idle
@@ -1423,19 +1643,27 @@ public class EmbedWidgetDataManager: ObservableObject {
                 secret: secret,
                 baseURL: baseURL
             )
+        },
+        folderLookupFetcher: @escaping FolderLookupFetcher = { folderId, baseURL in
+            try await EmbedAPI.fetchFolderLookup(folderId: folderId, baseURL: baseURL)
         }
     ) {
         self.pageBundleFetcher = pageBundleFetcher
         self.floatingPositionsFetcher = floatingPositionsFetcher
+        self.folderLookupFetcher = folderLookupFetcher
     }
 
     static func _makeForTests(
         floatingPositionsFetcher: @escaping FloatingPositionsFetcher = { _, _, _, _ in [] },
+        folderLookupFetcher: @escaping FolderLookupFetcher = { _, _ in
+            EmbedAPI.FolderLookup(outcome: .notFound, folderName: nil, layout: nil, setting: nil)
+        },
         pageBundleFetcher: @escaping PageBundleFetcher
     ) -> EmbedWidgetDataManager {
         EmbedWidgetDataManager(
             pageBundleFetcher: pageBundleFetcher,
-            floatingPositionsFetcher: floatingPositionsFetcher
+            floatingPositionsFetcher: floatingPositionsFetcher,
+            folderLookupFetcher: folderLookupFetcher
         )
     }
 
@@ -1464,7 +1692,7 @@ public class EmbedWidgetDataManager: ObservableObject {
         }
         if let apiError = error as? EmbedAPI.EmbedAPIError {
             switch apiError {
-            case .invalidPageID, .invalidPayloadSecret, .invalidPageURL, .encryptionFailed:
+            case .invalidPageID, .invalidPayloadSecret, .invalidPageURL, .encryptionFailed, .invalidFolderId:
                 return EmbedWidgetLoadError(
                     statusCode: .invalidInitPayload,
                     message: "Initialization payload error: \(apiError.localizedDescription)",
@@ -1570,6 +1798,7 @@ public class EmbedWidgetDataManager: ObservableObject {
         currentContext = context
         initError = nil
         initState = .loading
+        folderLookupTasks.removeAll()
         let initID = UUID()
         activeInitID = initID
 
@@ -1586,6 +1815,8 @@ public class EmbedWidgetDataManager: ObservableObject {
 
         let fetchPageBundle = pageBundleFetcher
         let fetchFloatingPositions = floatingPositionsFetcher
+        // Home and custom pages do not support FloatingMedia, so their floating positions are not requested.
+        let skipsFloatingPositions = EmbedAPI.pageType(of: pageUrl)?.placesWidgetsByFolderId == true
         let task = Task<EmbedWidgetLoadError?, Never> { @MainActor in
             // Clears the previous launch's cookies and storage alongside the requests,
             // so it is done before initialize returns and any widget loads.
@@ -1599,6 +1830,9 @@ public class EmbedWidgetDataManager: ObservableObject {
                 // does not fail initialization; it only means no floating slot is mounted.
                 // Both share the timeout, so a slow floatingPositions cannot hold initialize past it.
                 async let floatingOutcome: Result<[EmbedPosition], Error> = {
+                    if skipsFloatingPositions {
+                        return .success([])
+                    }
                     do {
                         return .success(try await EmbedDeadline.run(seconds: timeout) {
                             try await fetchFloatingPositions(pageUrl, mid, payloadSecret, baseURL)
@@ -1641,6 +1875,9 @@ public class EmbedWidgetDataManager: ObservableObject {
                     baseURL: baseURL,
                     forceNewSession: false
                 )
+                if let placed = self.placedFolders[pageUrl] {
+                    EmbedAnalyticsManager.shared.addFolderInfos(placed, pageUrl: pageUrl, baseURL: baseURL)
+                }
                 self.initState = .ready
                 self.initError = nil
                 return nil
@@ -1761,6 +1998,127 @@ public class EmbedWidgetDataManager: ObservableObject {
         )
     }
 
+    /**
+     * @function getWidgetsForFolderResult
+     * @description Data for EmbedWidgetView(folderId:pageUrl:): the folder the App placed itself
+     *              (home and custom pages). The page must be initialized first, like position views;
+     *              the folder is then checked with /widget/embedMedia and shown only when it has media.
+     *              FloatingMedia folders are not supported here and return 204.
+     */
+    func getWidgetsForFolderResult(
+        folderId: String,
+        expectedPageUrl: String? = nil
+    ) async -> WidgetLoadResult {
+        let placeholderPosition = EmbedPosition.BELOW_BUY_BUTTON
+        func failure(_ statusCode: EmbedWidgetLoadError.StatusCode, _ message: String, pageUrl: String) -> WidgetLoadResult {
+            WidgetLoadResult(
+                widgets: [],
+                pageUrl: pageUrl,
+                error: EmbedWidgetLoadError(
+                    statusCode: statusCode,
+                    message: message,
+                    pageUrl: pageUrl,
+                    position: placeholderPosition,
+                    folderId: folderId
+                )
+            )
+        }
+
+        guard EmbedAPI.isValidFolderId(folderId) else {
+            return failure(.invalidInitPayload, "Invalid folderId: \(EmbedAPI.EmbedAPIError.invalidFolderId.localizedDescription)", pageUrl: expectedPageUrl ?? "")
+        }
+
+        guard let context = currentContext else {
+            return failure(.notInitialized, "SDK not initialized. Please call EmbedIOSSDK.initialize(pageUrl:mid:secret:) first.", pageUrl: expectedPageUrl ?? "")
+        }
+
+        if let expectedPageUrl, context.pageUrl != expectedPageUrl {
+            return failure(.pageMismatch, "Page mismatch: EmbedWidgetView requested \(expectedPageUrl), but SDK initialized \(context.pageUrl). Please initialize the SDK for the requested page.", pageUrl: expectedPageUrl)
+        }
+
+        if initState == .loading || initTask != nil {
+            return failure(.initializing, "SDK initialization is still in progress.", pageUrl: context.pageUrl)
+        }
+
+        if initState == .failed, let initError {
+            return WidgetLoadResult(widgets: [], pageUrl: context.pageUrl, error: initError.withFolderId(folderId))
+        }
+
+        guard initState == .ready else {
+            return failure(.notInitialized, "SDK not initialized. Please call EmbedIOSSDK.initialize(pageUrl:mid:secret:) first.", pageUrl: context.pageUrl)
+        }
+
+        let lookupTask: Task<Result<EmbedAPI.FolderLookup, Error>, Never>
+        if let running = folderLookupTasks[folderId] {
+            lookupTask = running
+        } else {
+            let fetch = folderLookupFetcher
+            let baseURL = context.baseURL
+            lookupTask = Task {
+                do {
+                    return .success(try await EmbedDeadline.run(seconds: Self.folderLookupTimeout) {
+                        try await fetch(folderId, baseURL)
+                    })
+                } catch {
+                    return .failure(error)
+                }
+            }
+            folderLookupTasks[folderId] = lookupTask
+        }
+
+        let outcome = await lookupTask.value
+
+        // The page may have changed (or been initialized again) while the folder was looked up.
+        guard currentContext == context, initState == .ready else {
+            return failure(.pageMismatch, "Page changed while loading folder \(folderId).", pageUrl: context.pageUrl)
+        }
+
+        let lookup: EmbedAPI.FolderLookup
+        switch outcome {
+        case .success(let value):
+            lookup = value
+        case .failure(let error):
+            // A failed lookup is not kept, so the next load asks again.
+            if folderLookupTasks[folderId] == lookupTask {
+                folderLookupTasks[folderId] = nil
+            }
+            return WidgetLoadResult(
+                widgets: [],
+                pageUrl: context.pageUrl,
+                error: classifyError(error, pageUrl: context.pageUrl, position: placeholderPosition).withFolderId(folderId)
+            )
+        }
+
+        switch lookup.outcome {
+        case .notFound:
+            return failure(.noData, "No data: folder \(folderId) not found or its subscription expired.", pageUrl: context.pageUrl)
+        case .noMedia:
+            return failure(.noData, "No data: folder \(folderId) has no media.", pageUrl: context.pageUrl)
+        case .available:
+            break
+        }
+
+        if lookup.layout?.lowercased() == "floatingmedia" {
+            return failure(.noData, "No data: FloatingMedia folder \(folderId) is not supported by EmbedWidgetView(folderId:).", pageUrl: context.pageUrl)
+        }
+
+        let folderInfo = EmbedFolderInfo(
+            folderId: folderId,
+            embedLocation: "CUSTOMIZED",
+            folderName: lookup.folderName,
+            layout: lookup.layout,
+            setting: lookup.setting
+        )
+        var placed = placedFolders[context.pageUrl] ?? []
+        placed.removeAll { $0.folderId == folderId }
+        placed.append(folderInfo)
+        placedFolders[context.pageUrl] = placed
+        EmbedAnalyticsManager.shared.addFolderInfos([folderInfo], pageUrl: context.pageUrl, baseURL: context.baseURL)
+
+        EmbedLogger.log("[EmbedWidgetDataManager] folder=\(folderId) layout=\(lookup.layout ?? "nil") page=\(context.pageUrl)")
+        return WidgetLoadResult(widgets: [folderInfo], pageUrl: context.pageUrl, error: nil)
+    }
+
     func floatingPositionsResult() async -> FloatingPositionsResult {
         guard let requestedContext = currentContext else {
             return FloatingPositionsResult(
@@ -1879,7 +2237,9 @@ public class EmbedWidgetDataManager: ObservableObject {
     public func clearCache(for pageUrl: String? = nil) {
         if let pageUrl = pageUrl {
             cache.removeValue(forKey: pageUrl)
+            placedFolders.removeValue(forKey: pageUrl)
             if currentContext?.pageUrl == pageUrl {
+                folderLookupTasks.removeAll()
                 initTask?.cancel()
                 currentContext = nil
                 initTask = nil
@@ -1890,6 +2250,8 @@ public class EmbedWidgetDataManager: ObservableObject {
         } else {
             initTask?.cancel()
             cache.removeAll()
+            folderLookupTasks.removeAll()
+            placedFolders.removeAll()
             currentContext = nil
             initTask = nil
             activeInitID = nil
@@ -1902,12 +2264,18 @@ public class EmbedWidgetDataManager: ObservableObject {
 // MARK: - EmbedWidgetView (SwiftUI - Auto-loading by position)
 /**
  * @struct EmbedWidgetView
- * @description A SwiftUI view that automatically loads and displays embed widgets by position.
+ * @description A SwiftUI view that automatically loads and displays embed widgets by position,
+ *              or one folder the App placed itself (home and custom pages).
  *              Data source comes from shared initialization cache.
  */
 @available(iOS 16.0, *)
 public struct EmbedWidgetView: View {
-    private let position: EmbedPosition
+    private enum Source: Equatable {
+        case position(EmbedPosition)
+        case folder(String)
+    }
+
+    private let source: Source
     private let pageUrl: String?
     private let onError: ((EmbedWidgetLoadError) -> Void)?
     private let onClick: ((EmbedWidgetClickEvent) -> Void)?
@@ -1926,8 +2294,25 @@ public struct EmbedWidgetView: View {
         let position: String
     }
 
+    /// Label for logs and the load identity: the position, or "folder:{id}".
+    private var sourceLabel: String {
+        switch source {
+        case .position(let position):
+            return position.rawValue
+        case .folder(let folderId):
+            return "folder:\(folderId)"
+        }
+    }
+
+    private var stackSpacing: CGFloat {
+        if case .position(let position) = source {
+            return position.widgetStackSpacing
+        }
+        return 0
+    }
+
     private var loadIdentity: LoadIdentity {
-        LoadIdentity(pageUrl: pageUrl, position: position.rawValue)
+        LoadIdentity(pageUrl: pageUrl, position: sourceLabel)
     }
     
     /**
@@ -1947,7 +2332,37 @@ public struct EmbedWidgetView: View {
         onError: ((EmbedWidgetLoadError) -> Void)? = nil,
         onClick: ((EmbedWidgetClickEvent) -> Void)? = nil
     ) {
-        self.position = position
+        self.source = .position(position)
+        self.pageUrl = pageUrl
+        self.onError = onError
+        self.onClick = onClick
+    }
+
+    /**
+     * @function init
+     * @description Shows one folder where the App places this view, for 91APP home and custom pages
+     *              (any page can use it). The page must be initialized first with
+     *              EmbedIOSSDK.initialize(pageUrl:mid:secret:), the same as position views.
+     *              The view stays empty (height 0) and calls onError when the folder cannot be shown:
+     *              not found, no media, FloatingMedia (not supported here), or initialization failed.
+     *              Clicks report position "CUSTOMIZED", and trackingUrl uses utm_medium=CUSTOMIZED.
+     *
+     *              All four parameters are required.
+     *
+     * @param {String} folderId - The folder (content wall) to show, as set up in the Tagnology backend.
+     * @param {String} pageUrl - The page this view is on; the same URL passed to initialize (409 when they differ).
+     * @param {(EmbedWidgetLoadError) -> Void} onError - Called when the folder cannot be shown; error.folderId is set.
+     * @param {(EmbedWidgetClickEvent) -> Void} onClick - Called when the widget is clicked, for the App's tracking.
+     *
+     * @returns {EmbedWidgetView} A new EmbedWidgetView instance.
+     */
+    public init(
+        folderId: String,
+        pageUrl: String,
+        onError: @escaping (EmbedWidgetLoadError) -> Void,
+        onClick: @escaping (EmbedWidgetClickEvent) -> Void
+    ) {
+        self.source = .folder(folderId.trimmingCharacters(in: .whitespacesAndNewlines))
         self.pageUrl = pageUrl
         self.onError = onError
         self.onClick = onClick
@@ -1961,7 +2376,7 @@ public struct EmbedWidgetView: View {
                 .frame(height: 0)
 
             if !isLoading && errorMessage == nil && !folderInfos.isEmpty {
-                VStack(alignment: .leading, spacing: position.widgetStackSpacing) {
+                VStack(alignment: .leading, spacing: stackSpacing) {
                     ForEach(folderInfos, id: \.folderId) { folderInfo in
                         EmbedView(folderInfo: folderInfo, pageUrl: currentPageUrl, onClick: onClick)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2000,7 +2415,7 @@ public struct EmbedWidgetView: View {
             )
         }
         if keepsLoadedWidgets {
-            EmbedLogger.log("[EmbedWidgetView] reappeared on the same page, keeping loaded widgets - position: \(position.rawValue)")
+            EmbedLogger.log("[EmbedWidgetView] reappeared on the same page, keeping loaded widgets - position: \(sourceLabel)")
             return
         }
 
@@ -2024,7 +2439,7 @@ public struct EmbedWidgetView: View {
      */
     private func loadWidgets(expectedPageUrl: String?, identity: LoadIdentity) async {
         guard !Task.isCancelled else { return }
-        EmbedLogger.log("[EmbedWidgetView] loadWidgets called - position: \(position.rawValue), pageUrl: \(expectedPageUrl ?? "legacy")")
+        EmbedLogger.log("[EmbedWidgetView] loadWidgets called - position: \(sourceLabel), pageUrl: \(expectedPageUrl ?? "legacy")")
         
         // 使用 MainActor 確保狀態檢查和設置是原子操作
         let shouldLoad = await MainActor.run {
@@ -2047,10 +2462,19 @@ public struct EmbedWidgetView: View {
             return
         }
 
-        let result = await EmbedWidgetDataManager.shared.getWidgetsForPositionResult(
-            position: position,
-            expectedPageUrl: expectedPageUrl
-        )
+        let result: EmbedWidgetDataManager.WidgetLoadResult
+        switch source {
+        case .position(let position):
+            result = await EmbedWidgetDataManager.shared.getWidgetsForPositionResult(
+                position: position,
+                expectedPageUrl: expectedPageUrl
+            )
+        case .folder(let folderId):
+            result = await EmbedWidgetDataManager.shared.getWidgetsForFolderResult(
+                folderId: folderId,
+                expectedPageUrl: expectedPageUrl
+            )
+        }
         guard !Task.isCancelled else { return }
         let widgets = result.widgets
         EmbedLogger.log("[EmbedWidgetView] Received \(widgets.count) widgets from data manager")
@@ -2096,7 +2520,7 @@ public struct EmbedWidgetView: View {
             return
         }
         
-        EmbedLogger.log("[EmbedWidgetView] Widgets for position \(position.rawValue): \(widgets.count)")
+        EmbedLogger.log("[EmbedWidgetView] Widgets for position \(sourceLabel): \(widgets.count)")
         
         guard !Task.isCancelled else { return }
         await MainActor.run {
