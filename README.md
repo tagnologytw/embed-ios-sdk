@@ -11,6 +11,7 @@ Developed by Tagnology, an SDK that can be embedded into iOS apps.
 - ✅ Support for fixed position widgets
 - ✅ Fullscreen mode support
 - ✅ Automatic resize handling
+- ⭐ **首頁／自訂頁置入（1.0.22 新增）**：App 自己決定位置，用 folderId 放內容牆，見 [首頁／自訂頁置入](#-首頁自訂頁置入1022-新增)；可執行 Demo：`example/HomePageDemo`
 - ⭐ **`trackingUrl`（1.0.19 新增）**：點擊版位、點擊商品連結時回傳 SDK 組好完整 UTM 的網址，見 [點擊追蹤網址 trackingUrl](#-點擊追蹤網址-trackingurl1019-新增)
 
 ## Requirements
@@ -18,6 +19,67 @@ Developed by Tagnology, an SDK that can be embedded into iOS apps.
 - iOS 16.0+
 - Swift 5.0+
 - Xcode 14.0+
+
+## ⭐ 首頁／自訂頁置入（1.0.22 新增）
+
+> 首頁與自訂頁沒有固定版位：**位置由 App 自己決定**，用 `folderId` 指定要放哪一面內容牆（與網頁版在首頁貼 `<div class="embed-tagnology" id="{folderId}">` 相同）。初始化流程與商品頁完全一樣。
+
+**可執行 Demo**：用 Xcode 開啟 `example/HomePageDemo/HomePageDemo.xcodeproj`，選 iPhone 模擬器按 Run（SDK 以本地 Swift Package 引用 repo 根目錄）。首頁放了 3 面內容牆（精選動態、固定網格、櫥窗）與 1 個不支援的影音浮窗，右上角「追蹤紀錄」列出 App 收到的點擊與 `trackingUrl`；首頁底部可進入自訂頁。範例程式在 `example/HomePageDemo/HomePageDemo/HomePageExample.swift`。
+
+```swift
+// 1. 進頁時初始化（與商品頁相同），pageUrl 用首頁或自訂頁網址
+let initError = await EmbedIOSSDK.initialize(
+    pageUrl: "https://{shop}/",          // 自訂頁例：https://{shop}/page/{id}
+    mid: mid,
+    secret: secret,
+    forceRefresh: true
+)
+
+// 2. 初始化成功後，在版面中想放的位置放 EmbedWidgetView(folderId:)，一面牆一個，可放多個
+EmbedWidgetView(
+    folderId: "1qx9bub1mmuh2qe3",
+    pageUrl: "https://{shop}/",
+    onError: { error in
+        // 內容牆無法顯示：view 高度為 0、不留空白；error.folderId 為該 folderId
+    },
+    onClick: { click in
+        // click.position == "CUSTOMIZED"
+        // click.trackingUrl 例：https://{shop}/?utm_source=embed_tagnology&utm_id={folderId}&utm_content={mediaId}&utm_medium=CUSTOMIZED&utm_campaign={內容牆名稱}&utm_term=...
+        Analytics.track(click.trackingUrl)
+    }
+)
+
+// 3. 離開頁面
+EmbedIOSSDK.notifyPageDidLeave()
+```
+
+頁面網址規則（`EmbedAPI.pageType(of:)` 可查詢）：
+
+| 頁面 | pageUrl | pageType |
+|---|---|---|
+| 商品頁 | `https://{shop}/SalePage/Index/{id}` | `.product`（用 `EmbedWidgetView(position:)`） |
+| 分類頁 | `https://{shop}/v2/official/SalePageCategory/{id}` | `.category`（用 `EmbedWidgetView(position:)`） |
+| 首頁 | `https://{shop}/`、`https://{shop}/v2/official` | `.home`（用 `EmbedWidgetView(folderId:)`） |
+| 自訂頁 | `https://{shop}/page/{id}`，或其他不屬於以上的網址 | `.custom`（用 `EmbedWidgetView(folderId:)`） |
+
+顯示規則：
+
+- SDK 以 `/widget/embedMedia` 確認內容牆存在且有素材才顯示；同一頁同一個 folderId 只查一次，`forceRefresh` 重新初始化時重查。
+- 以下情況 view 高度為 0 並呼叫 `onError`：內容牆不存在或方案到期、沒有素材（204）；**影音浮窗（FloatingMedia）首頁／自訂頁不支援**（204）；folderId 格式錯誤（422）；初始化失敗（與商品頁相同的錯誤碼，例如 403 `APP_SDK_DISABLED`）；`pageUrl` 與初始化的頁面不同（409）。
+- 首頁／自訂頁初始化不查詢浮窗方位，`getFloatingPositions()` 回傳 `[]`。
+- `EmbedWidgetView(folderId:)` 在商品頁、分類頁也能用（例如在固定版位以外再多放一面牆）。
+
+數據追蹤（App 不需另外送事件，與商品頁相同）：
+
+| 事件 | 誰送 | 內容 |
+|---|---|---|
+| `PAGE_VIEW` | SDK 自動 | 每面內容牆在該頁第一次載入成功時送一次，`folderIds` 為該內容牆 |
+| `EMBED_VIEW` | SDK 自動 | 內容牆進入畫面時送一次，`embedLocation: "CUSTOMIZED"` |
+| `DWELL_TIME` | SDK 自動 | 離開頁面時（`notifyPageDidLeave()`、App 進背景，或換到下一頁初始化時補送）每面內容牆一筆，停留超過 5 秒才送 |
+| 點擊內容牆 | App（`onClick`） | `trackingUrl` = 目前頁面網址 + UTM，`utm_medium=CUSTOMIZED` |
+| 點擊商品連結 | App（`setLinkClickHandler`） | `trackingUrl` = 商品連結 + UTM，`utm_medium=LINK` |
+
+開啟 `EmbedIOSSDK.setLoggingEnabled(true)` 後，Xcode console 搜尋 `[EmbedAnalytics]` 可看到 SDK 送出的每一筆紀錄。
 
 ## ⭐ 點擊追蹤網址 trackingUrl（1.0.19 新增）
 
@@ -52,6 +114,18 @@ EmbedIOSSDK.setLinkClickHandler { event in
 - 完整規則：[點擊版位](#widget-click-callback-onclick)、[點擊商品連結](#取得連結的-trackingurlsetlinkclickhandler)。
 
 ## Release Notes
+
+### 1.0.22
+
+- ⭐ **首頁／自訂頁置入**（說明見 [首頁／自訂頁置入](#-首頁自訂頁置入1022-新增)）
+  - 新增 `EmbedWidgetView(folderId:pageUrl:onError:onClick:)`：App 自己決定位置，以 folderId 放內容牆。點擊回報 `position: "CUSTOMIZED"`，`trackingUrl` 的 `utm_medium=CUSTOMIZED`。
+  - `initialize(pageUrl:mid:secret:)` 呼叫方式不變，改為接受首頁（`/`、`/v2/official` → `home`）與自訂頁（`/page/{id}` → `page_{id}`，其他網址 → `page_{路徑}`）網址；先前這類網址會回 422。首頁／自訂頁不查詢浮窗方位（不支援影音浮窗）。
+  - 新增 `EmbedPageType` 與 `EmbedAPI.pageType(of:)`。
+  - `EmbedWidgetLoadError` 新增 `folderId`（folderId view 的錯誤才有值）。
+- 數據追蹤：以 folderId 放置的內容牆一樣送 `PAGE_VIEW`、`EMBED_VIEW`（`embedLocation: "CUSTOMIZED"`）、`DWELL_TIME`。
+- 修正：換到另一頁初始化時，若上一頁還沒送 `DWELL_TIME`，SDK 先補送上一頁的停留時間（停留超過 5 秒才送、每頁只送一次）。UIKit 推入新頁時新頁的 `viewDidLoad` 早於舊頁的 `viewWillDisappear`，先前舊頁的 `notifyPageDidLeave()` 晚到會讓上一頁的停留時間遺失。
+- 新增可執行 Demo：`example/HomePageDemo`（首頁 3 面內容牆＋自訂頁，含數據追蹤紀錄）。
+- 測試：`EmbedFolderPlacementTests`（網址規則、folder 查詢、錯誤碼、數據追蹤、換頁補送 `DWELL_TIME`）。
 
 ### 1.0.21
 
@@ -172,7 +246,7 @@ Or add it to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/tagnologytw/embed-ios-sdk.git", from: "1.0.21")
+    .package(url: "https://github.com/tagnologytw/embed-ios-sdk.git", from: "1.0.22")
 ]
 ```
 
@@ -620,7 +694,8 @@ Leave-page trigger options:
 
 Notes:
 
-- If `pageBundle` is empty, SDK skips `PAGE_VIEW` / `EMBED_VIEW` / `DWELL_TIME`.
+- If `pageBundle` is empty, SDK skips `PAGE_VIEW` / `EMBED_VIEW` / `DWELL_TIME`, unless the App places folders with `EmbedWidgetView(folderId:)` (home and custom pages); each placed folder is logged like a pageBundle widget with `embedLocation: "CUSTOMIZED"`.
+- When the next page is initialized, the SDK first sends the previous page's `DWELL_TIME` if it has not been sent yet (1.0.22), so a late `notifyPageDidLeave()` does not lose it.
 - `DWELL_TIME` is sent only when stay duration is greater than 5000 ms.
 - SDK prints outbound log payloads in console for verification during testing.
 
