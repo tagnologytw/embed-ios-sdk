@@ -6,7 +6,8 @@ import EmbedIOSSDK
  *
  * 首頁與自訂頁沒有固定版位：App 自己決定把內容牆放在哪裡，用 folderId 指定要放哪一面牆。
  * 1. 進頁時照常呼叫 EmbedIOSSDK.initialize(pageUrl:mid:secret:forceRefresh:)，流程與商品頁相同。
- * 2. 在版面中想放的位置放 EmbedWidgetView(folderId:pageUrl:)，一面牆一個 view，可放多個。
+ * 2. 在版面中想放的位置放 EmbedWidgetView(folderId:pageUrl:onError:onClick:)（4 個參數皆必填），
+ *    一面牆一個 view，可放多個。
  * 3. 內容牆不存在、沒有素材、是影音浮窗（首頁／自訂頁不支援）或初始化失敗時，
  *    view 高度為 0 並呼叫 onError（error.folderId 為該 folderId），不會留下空白。
  *

@@ -53,6 +53,13 @@ EmbedWidgetView(
 EmbedIOSSDK.notifyPageDidLeave()
 ```
 
+參數（**全部必填**）：
+
+- `folderId`：要顯示的內容牆 id（Tagnology 後台的內容牆 id）。
+- `pageUrl`：與 `initialize` 相同的頁面網址；不一致時回 409。
+- `onError`：內容牆無法顯示時呼叫，`error.folderId` 為該 folderId（`error.position` 對 folderId 版位無意義）。
+- `onClick`：與商品頁相同，用於送出追蹤事件（`click.trackingUrl`）。
+
 頁面網址規則（`EmbedAPI.pageType(of:)` 可查詢）：
 
 | 頁面 | pageUrl | pageType |
@@ -118,7 +125,7 @@ EmbedIOSSDK.setLinkClickHandler { event in
 ### 1.0.22
 
 - ⭐ **首頁／自訂頁置入**（說明見 [首頁／自訂頁置入](#-首頁自訂頁置入1022-新增)）
-  - 新增 `EmbedWidgetView(folderId:pageUrl:onError:onClick:)`：App 自己決定位置，以 folderId 放內容牆。點擊回報 `position: "CUSTOMIZED"`，`trackingUrl` 的 `utm_medium=CUSTOMIZED`。
+  - 新增 `EmbedWidgetView(folderId:pageUrl:onError:onClick:)`（4 個參數皆必填）：App 自己決定位置，以 folderId 放內容牆。點擊回報 `position: "CUSTOMIZED"`，`trackingUrl` 的 `utm_medium=CUSTOMIZED`。
   - `initialize(pageUrl:mid:secret:)` 呼叫方式不變，改為接受首頁（`/`、`/v2/official` → `home`）與自訂頁（`/page/{id}` → `page_{id}`，其他網址 → `page_{路徑}`）網址；先前這類網址會回 422。首頁／自訂頁不查詢浮窗方位（不支援影音浮窗）。
   - 新增 `EmbedPageType` 與 `EmbedAPI.pageType(of:)`。
   - `EmbedWidgetLoadError` 新增 `folderId`（folderId view 的錯誤才有值）。

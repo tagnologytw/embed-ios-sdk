@@ -2347,18 +2347,20 @@ public struct EmbedWidgetView: View {
      *              not found, no media, FloatingMedia (not supported here), or initialization failed.
      *              Clicks report position "CUSTOMIZED", and trackingUrl uses utm_medium=CUSTOMIZED.
      *
+     *              All four parameters are required.
+     *
      * @param {String} folderId - The folder (content wall) to show, as set up in the Tagnology backend.
-     * @param {String?} pageUrl - The page this view is on; the same URL passed to initialize.
-     * @param {(EmbedWidgetLoadError) -> Void?} onError - Called when the folder cannot be shown; error.folderId is set.
-     * @param {(EmbedWidgetClickEvent) -> Void?} onClick - Called when the widget is clicked.
+     * @param {String} pageUrl - The page this view is on; the same URL passed to initialize (409 when they differ).
+     * @param {(EmbedWidgetLoadError) -> Void} onError - Called when the folder cannot be shown; error.folderId is set.
+     * @param {(EmbedWidgetClickEvent) -> Void} onClick - Called when the widget is clicked, for the App's tracking.
      *
      * @returns {EmbedWidgetView} A new EmbedWidgetView instance.
      */
     public init(
         folderId: String,
-        pageUrl: String? = nil,
-        onError: ((EmbedWidgetLoadError) -> Void)? = nil,
-        onClick: ((EmbedWidgetClickEvent) -> Void)? = nil
+        pageUrl: String,
+        onError: @escaping (EmbedWidgetLoadError) -> Void,
+        onClick: @escaping (EmbedWidgetClickEvent) -> Void
     ) {
         self.source = .folder(folderId.trimmingCharacters(in: .whitespacesAndNewlines))
         self.pageUrl = pageUrl
